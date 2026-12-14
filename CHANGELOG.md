@@ -1,3 +1,10 @@
+# [2.21.0](https://github.com/solvelab/service-checker/compare/v2.20.0...v2.21.0) (2026-12-14)
+
+
+### Features
+
+* **alertmanager:** severidade por provedor ([#157](https://github.com/solvelab/service-checker/issues/157)) ([5d959e9](https://github.com/solvelab/service-checker/commit/5d959e99d0e3b8e3cb71bfbe47c6746fce707ec0)), closes [#156](https://github.com/solvelab/service-checker/issues/156)
+
 # [2.20.0](https://github.com/solvelab/service-checker/compare/v2.19.0...v2.20.0) (2026-11-20)
 
 
