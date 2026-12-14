@@ -154,7 +154,7 @@ class AlertmanagerNotifier:
             "source": "service-checker",
             "module": module_id,
             "check_id": check_id,
-            "severity": "critical" if alertname == ALERTNAME_MONITORING else "warning",
+            "severity": self._severity(alertname, module_id),
         }
         if component:
             labels["component"] = component
@@ -198,6 +198,16 @@ class AlertmanagerNotifier:
             "startsAt": _rfc3339(starts_at),
             "endsAt": _rfc3339(ends_at),
         }
+
+    def _severity(self, alertname: str, module_id: str) -> str:
+        """Severity label, a function of configuration only.
+
+        Alertmanager identifies an alert by its whole label set, so the recovery must
+        carry the severity the incident was sent with or it resolves nothing.
+        """
+        if alertname == ALERTNAME_MONITORING:
+            return "critical"
+        return self.config.severity_by_module.get(module_id, "warning")
 
     def _resolve_after(self, interval_seconds: int) -> float:
         """How far ahead `endsAt` sits on a firing alert.

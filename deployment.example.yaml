@@ -316,6 +316,10 @@ spec:
               value: "Authorization"
             - name: ALERTMANAGER_EXTRA_LABELS
               value: ""
+            # Severidade dos incidentes por provedor: critical, warning ou info. Quem nao
+            # esta na lista sai como warning. Ex.: "openai=critical,retell=critical"
+            - name: ALERTMANAGER_SEVERITY_BY_MODULE
+              value: ""
             - name: ALERTMANAGER_RESOLVE_AFTER_SECONDS
               value: "0"
             - name: NOTIFICATION_REPEAT_MINUTES

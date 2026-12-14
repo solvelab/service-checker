@@ -62,6 +62,7 @@ These apply across modules:
 - `ALERTMANAGER_URL`: empty. Base URL only, e.g. `http://alertmanager:9093`; the channel appends `/api/v2/alerts`.
 - `ALERTMANAGER_TOKEN` / `ALERTMANAGER_HEADER_NAME`: optional auth header (default header `Authorization`). **Credential** — store as a secret.
 - `ALERTMANAGER_EXTRA_LABELS`: empty. Static labels merged into every alert for routing, as `env=prod,cluster=main`. Cannot override the labels that identify the alert.
+- `ALERTMANAGER_SEVERITY_BY_MODULE`: empty. Severity of each provider's incidents, as `openai=critical,retell=critical`. Values: `critical`, `warning`, `info`; a module not listed stays at `warning`. Invalid entries are ignored with a warning at startup. Check your inhibition rules before mixing severities: see `app/notifications/alertmanager/README.md`.
 - `ALERTMANAGER_RESOLVE_AFTER_SECONDS`: `0` (auto). How far ahead `endsAt` sits on a firing alert; auto derives it from the repeat window and the check interval. Read `app/notifications/alertmanager/README.md` before changing it — too small and alerts flap.
 - `NOTIFICATION_REPEAT_MINUTES`: minimum minutes between repeated alerts for the same service.
 - `NOTIFICATION_ERROR_THRESHOLD`: consecutive failed checks before the monitor reports itself as broken (default `3`, minimum `1`). Raise it to stay quiet about monitoring failures.
