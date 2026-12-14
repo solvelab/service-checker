@@ -24,6 +24,7 @@ from app.core.config import (
     RuleConfig,
     TelegramConfig,
     WebhookConfig,
+    drain_config_warnings,
     load_app_config,
 )
 from app.core.notifications import NotificationManager
@@ -40,7 +41,7 @@ _RFC3339 = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?([+-]\d{2}:\
 
 
 def _config(*, url="http://alertmanager:9093", token=None, resolve_after=0.0,
-            extra=None, repeat_minutes=10, enabled=True):
+            extra=None, repeat_minutes=10, enabled=True, severity=None):
     return AlertmanagerConfig(
         enabled=enabled,
         url=url,
@@ -49,6 +50,7 @@ def _config(*, url="http://alertmanager:9093", token=None, resolve_after=0.0,
         resolve_after_seconds=resolve_after,
         extra_labels=extra or {},
         repeat_minutes=repeat_minutes,
+        severity_by_module=severity or {},
     )
 
 
@@ -331,6 +333,132 @@ def test_static_labels_cannot_hijack_the_alert_identity(reserved):
 def test_no_static_labels_configured_is_fine():
     client, _ = _send(AlertmanagerNotifier(_config(extra={})))
     assert _alert(client)["labels"]["alertname"] == ALERTNAME_SERVICE
+
+
+# ---------------------------------------------------------------------------
+# Severity per module (#156)
+# ---------------------------------------------------------------------------
+
+def test_a_listed_module_takes_its_severity_and_the_others_stay_at_warning():
+    notifier = AlertmanagerNotifier(_config(severity={"openai": "critical"}))
+    openai, _ = _send(notifier, module_id="openai")
+    retell, _ = _send(notifier, module_id="retell")
+    assert _alert(openai)["labels"]["severity"] == "critical"
+    assert _alert(retell)["labels"]["severity"] == "warning"
+
+
+def test_the_recovery_carries_the_same_labels_as_the_incident():
+    """A different severity would be a different alert, and nothing would be resolved."""
+    notifier = AlertmanagerNotifier(_config(severity={"openai": "critical"}))
+    result = _result(payload=[{"id": "01JMX", "name": "Images"}])
+    firing, _ = _send(notifier, "send_alert", module_id="openai", result=result)
+    resolved, _ = _send(notifier, "send_recovery", module_id="openai", result=result)
+    assert _alert(firing)["labels"] == _alert(resolved)["labels"]
+
+
+@pytest.mark.asyncio
+async def test_a_component_keeps_the_module_severity_from_alert_to_recovery():
+    """Through the manager: the severity is looked up by module, not by `check_id`."""
+    config = _notification_config(True)
+    config.alertmanager = _config(severity={"openai": "critical"})
+    config.recovery_threshold = 1
+    manager = NotificationManager(config)
+    client = _client()
+    down = _result(payload=[{"id": "01JMX", "name": "Images", "status": "degraded_performance"}])
+    up = MonitorResult(status=MonitorStatus.OK, message="ok", reason=None, duration_ms=1.0, payload=[])
+    for minutes, result in ((0, down), (10, down), (11, up)):
+        await manager.handle_result(
+            module_id="openai",
+            result=result,
+            module_config=ModuleConfig(
+                "openai", "http://x", 60, 10.0, "ua",
+                RuleConfig("status", "degraded_performance"), [], True,
+            ),
+            level_name="WARNING",
+            event_name="service_alert",
+            event_time=_NOW + timedelta(minutes=minutes),
+            http_client=client,
+            logger=MagicMock(spec=logging.Logger),
+        )
+    labels = [call[1]["json"][0]["labels"] for call in client.post.call_args_list]
+    assert [(item["check_id"], item["severity"]) for item in labels] == [
+        ("openai:01JMX", "critical")
+    ] * 3
+
+
+@pytest.mark.parametrize("method", ["send_monitor_error", "send_monitor_recovered"])
+def test_a_monitoring_failure_stays_critical_whatever_the_module_says(method):
+    notifier = AlertmanagerNotifier(_config(severity={"openai": "info"}))
+    client, _ = _send(notifier, method, module_id="openai")
+    assert _alert(client)["labels"]["severity"] == "critical"
+
+
+def _severity_from_env(monkeypatch, raw):
+    monkeypatch.setenv("SERVICE_MONITOR_MODULES", "openai,retell,aws")
+    if raw is None:
+        monkeypatch.delenv("ALERTMANAGER_SEVERITY_BY_MODULE", raising=False)
+    else:
+        monkeypatch.setenv("ALERTMANAGER_SEVERITY_BY_MODULE", raw)
+    drain_config_warnings()
+    severities = load_app_config().notifications.alertmanager.severity_by_module
+    warnings = [w for w in drain_config_warnings() if "ALERTMANAGER_SEVERITY_BY_MODULE" in w]
+    return severities, warnings
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (None, {}),
+    ("", {}),
+    ("openai=critical", {"openai": "critical"}),
+    (" OpenAI = Critical , aws=info,", {"openai": "critical", "aws": "info"}),
+])
+def test_valid_severities_are_read_without_a_warning(monkeypatch, raw, expected):
+    assert _severity_from_env(monkeypatch, raw) == (expected, [])
+
+
+@pytest.mark.parametrize("bad, quoted", [
+    ("retell=urgent", "retell=urgent"),
+    ("retell:critical", "retell:critical"),
+    ("retell=", "retell="),
+    ("=critical", "=critical"),
+    ("github=critical", "github=critical"),
+])
+def test_an_invalid_entry_is_reported_and_the_valid_one_survives(monkeypatch, bad, quoted):
+    severities, warnings = _severity_from_env(monkeypatch, f"{bad},openai=critical")
+    assert severities == {"openai": "critical"}
+    assert len(warnings) == 1
+    assert quoted in warnings[0]
+
+
+@pytest.mark.parametrize("severity", ["critical", "warning", "info"])
+def test_every_documented_severity_is_accepted(monkeypatch, severity):
+    assert _severity_from_env(monkeypatch, f"openai={severity}") == ({"openai": severity}, [])
+
+
+@pytest.mark.parametrize("severity", ["error", "none", "page"])
+def test_any_other_severity_is_refused_by_name(monkeypatch, severity):
+    severities, warnings = _severity_from_env(monkeypatch, f"openai={severity}")
+    assert severities == {}
+    assert "severity is not one of" in warnings[0]
+
+
+def test_a_module_listed_twice_says_which_severity_lost(monkeypatch):
+    severities, warnings = _severity_from_env(monkeypatch, "openai=critical,aws=info,openai=info")
+    assert severities == {"openai": "info", "aws": "info"}
+    assert len(warnings) == 1
+    assert "openai" in warnings[0] and "critical" in warnings[0]
+
+
+def test_an_ignored_severity_reaches_the_startup_log(monkeypatch, capsys):
+    from app import main
+
+    monkeypatch.setenv("SERVICE_MONITOR_MODULES", "openai,retell")
+    monkeypatch.setenv("ALERTMANAGER_SEVERITY_BY_MODULE", "openai=critical,retell=urgent")
+    monkeypatch.setattr(main, "load_monitors", lambda *args, **kwargs: [])
+    drain_config_warnings()
+    asyncio.run(main.run_monitor_service())
+    lines = [line for line in capsys.readouterr().out.splitlines() if "retell=urgent" in line]
+    assert len(lines) == 1
+    assert json.loads(lines[0])["level"] == "WARNING"
 
 
 # ---------------------------------------------------------------------------

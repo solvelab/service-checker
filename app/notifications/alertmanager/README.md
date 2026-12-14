@@ -13,6 +13,7 @@ routes you already have.
 - `URL`: **base URL only**, e.g. `http://alertmanager:9093` — the channel appends `/api/v2/alerts`
 - `TOKEN` / `HEADER_NAME`: optional auth header (default header `Authorization`)
 - `EXTRA_LABELS`: static labels for routing, as `env=prod,cluster=main`
+- `SEVERITY_BY_MODULE`: severity of each provider's incidents, as `openai=critical,retell=critical` — see [Severity per provider](#-severity-per-provider)
 - `RESOLVE_AFTER_SECONDS`: `0` (auto) — read the next section before changing it
 
 ## ⏳ Why `endsAt` is the whole design
@@ -63,7 +64,7 @@ alert every cycle instead of deduplicating, and would break grouping and silenci
 | `module` | the provider slug, e.g. `github` |
 | `check_id` | `module` or `module:component`, built from the raw payload id |
 | `component` | present only when the payload names one |
-| `severity` | `warning` for a service incident, `critical` for a monitoring failure |
+| `severity` | `warning` for a service incident, unless `SEVERITY_BY_MODULE` names the module; always `critical` for a monitoring failure |
 
 Anything from `EXTRA_LABELS` is merged in, except the reserved names: static configuration must
 not be able to redefine what identifies an alert. The reserved set is `RESERVED_LABELS` in
@@ -85,6 +86,39 @@ which lowercases. Correlate case-insensitively.
 
 **Free text never goes in a label.** A distinct reason per incident would create a new series
 for every wording change — the classic cardinality blowout.
+
+## 🚨 Severity per provider
+
+`ALERTMANAGER_SEVERITY_BY_MODULE=openai=critical,retell=critical` sends the incidents of those
+modules, their repeats and their recoveries with `severity: critical`. Accepted values are
+`critical`, `warning` and `info`; a module that is not listed stays at `warning`. The severity is
+per provider, not per state: with `openai=critical`, even a `degraded_performance` in one OpenAI
+component is critical. Use `<SLUG>_SERVICE_FILTER` and `<SLUG>_RULE_VALUE` to choose what alerts.
+
+A monitoring failure (the checker cannot reach the provider) is `critical` whatever the variable
+says. `EXTRA_LABELS=severity=...` has no effect, because `severity` is a reserved name.
+
+An entry that is not `module=severity`, has another severity, or names a module missing from
+`SERVICE_MONITOR_MODULES` is ignored. Each one is reported in a warning at startup, and the valid
+entries still apply. When a module is listed twice with different severities, the last one wins and
+the startup log says so.
+
+**Check your inhibition rules first.** The sample `alertmanager.yml` ships a rule where `critical`
+inhibits `warning` with the same `alertname`, and every incident here has the same `alertname`. With
+that rule, an open `critical` for one provider silences the `warning` of **all the others**. Add
+`module` to `equal` so a provider only inhibits itself:
+
+```yaml
+inhibit_rules:
+  - source_matchers: [severity="critical"]
+    target_matchers: [severity="warning"]
+    equal: [alertname, dev, instance, module]
+```
+
+**Changing it while an alert is open.** Alertmanager identifies an alert by its whole label set,
+`severity` included. An incident already firing shows up twice after the change: the old one is no
+longer refreshed and leaves when its `endsAt` passes, about 22 minutes with the defaults. Change the
+variable while nothing is open. Silences and routes that match `severity="warning"` also stop matching the modules you move.
 
 ## 🧪 Smoke test against a real Alertmanager
 

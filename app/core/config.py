@@ -1,6 +1,6 @@
 import csv
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 
@@ -79,6 +79,7 @@ class TelegramConfig:
 
 TELEGRAM_MODES = ("daily_summary", "per_event")
 LOG_FORMATS = ("json", "pretty")
+ALERT_SEVERITIES = ("critical", "warning", "info")
 
 LIVENESS_PATH_ENV = "SERVICE_MONITOR_LIVENESS_PATH"
 LIVENESS_PATH_DEFAULT = "/tmp/service-checker-alive"
@@ -129,6 +130,8 @@ class AlertmanagerConfig:
     extra_labels: Dict[str, str]
     # Mirrored from NotificationConfig so the channel can size `endsAt`.
     repeat_minutes: int = 10
+    # Severity of a service incident per module slug; a module not listed is `warning`.
+    severity_by_module: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -388,6 +391,9 @@ def _load_notification_config() -> NotificationConfig:
         ),
         extra_labels=_get_label_map("ALERTMANAGER_EXTRA_LABELS"),
         repeat_minutes=repeat_minutes,
+        severity_by_module=_get_severity_by_module(
+            "ALERTMANAGER_SEVERITY_BY_MODULE", _get_module_slugs()
+        ),
     )
     state_path = (os.getenv("NOTIFICATION_STATE_PATH") or "").strip() or None
     state_max_age_minutes = max(_get_int("NOTIFICATION_STATE_MAX_AGE_MINUTES", 1440), 0)
@@ -529,6 +535,40 @@ def _get_time_windows(env_name: str) -> Tuple[Tuple[int, int], ...]:
             continue
         windows.append(window)
     return tuple(windows)
+
+
+def _get_severity_by_module(env_name: str, module_slugs: List[str]) -> Dict[str, str]:
+    """Parse `module=severity,module=severity`, warning about every entry it ignores.
+
+    Unlike `_get_label_map`, nothing is dropped in silence: an ignored entry leaves the
+    module at `warning`, and the operator who asked for `critical` would only find out
+    during the incident that was supposed to page.
+    """
+    severities: Dict[str, str] = {}
+    for entry in os.getenv(env_name, "").split(","):
+        if not entry.strip():
+            continue
+        module, separator, severity = (part.strip().lower() for part in entry.partition("="))
+        if not separator or not module or not severity:
+            _warn_config(f"{env_name} item {entry.strip()!r} is not module=severity; ignoring it")
+        elif severity not in ALERT_SEVERITIES:
+            _warn_config(
+                f"{env_name} item {entry.strip()!r}: severity is not one of "
+                f"{', '.join(ALERT_SEVERITIES)}; ignoring it"
+            )
+        elif module not in module_slugs:
+            _warn_config(
+                f"{env_name} item {entry.strip()!r}: module is not in "
+                "SERVICE_MONITOR_MODULES; ignoring it"
+            )
+        else:
+            if severities.get(module, severity) != severity:
+                _warn_config(
+                    f"{env_name} lists {module!r} more than once; "
+                    f"using {severity!r} instead of {severities[module]!r}"
+                )
+            severities[module] = severity
+    return severities
 
 
 def _get_label_map(env_name: str) -> Dict[str, str]:
