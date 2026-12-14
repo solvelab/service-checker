@@ -16,4 +16,4 @@
 ## 4. Validação
 - [x] 4.1 `ruff check app tests scripts` e `pytest tests/` verdes.
 - [x] 4.2 `openspec validate add-alertmanager-severity-by-module --strict`.
-- [ ] 4.3 Em produção, o pod sobe na versão nova sem re-alerta.
+- [x] 4.3 Em produção, o pod sobe na versão nova sem re-alerta. Evidência: v2.21.0 em 2026-12-14, pod Running/Ready, 15 alertas pendentes restaurados sem descarte, 0 alertas reenviados e 0 linhas ERROR após a subida.
